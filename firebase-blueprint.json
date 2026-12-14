@@ -1,0 +1,182 @@
+{
+  "entities": {
+    "PortalApp": {
+      "title": "PortalApp",
+      "description": "Web application or digital tool listed in the portal directory.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "description": "Short tactical index label (e.g. SYS // 01)"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the web app or tool"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "description": "Category label (e.g. Utilitas, Edukasi, Eksperimen)"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 240,
+          "description": "Concise 1-2 line description of the tool"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 300,
+          "pattern": "^https?://.+",
+          "description": "Public HTTP/HTTPS URL of the web app"
+        },
+        "icon": {
+          "type": "string",
+          "enum": ["terminal", "qr", "atom", "languages", "waves", "layers", "cpu", "compass"],
+          "description": "Allowed Lucide icon key"
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Public visibility flag for directory listing"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the admin who created this entry"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "category",
+        "description",
+        "url",
+        "icon",
+        "isPublic",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PortalConfig": {
+      "title": "PortalConfig",
+      "description": "Portal branding, domain, and public social links.",
+      "type": "object",
+      "properties": {
+        "brandName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 48
+        },
+        "brandCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "tagline": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 200
+        },
+        "domain": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 300,
+          "pattern": "^https?://.+"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "copyrightName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 48
+        },
+        "githubUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 300,
+          "pattern": "^https?://.+"
+        },
+        "instagramUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 300,
+          "pattern": "^https?://.+"
+        },
+        "contactEmail": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "brandName",
+        "brandCode",
+        "tagline",
+        "domain",
+        "version",
+        "copyrightName",
+        "githubUrl",
+        "instagramUrl",
+        "contactEmail",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized portal administrator marker document.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["role"]
+    }
+  },
+  "firestore": {
+    "/apps/{appId}": {
+      "schema": {
+        "$ref": "#/entities/PortalApp"
+      },
+      "description": "Public directory of web apps managed exclusively by verified admins."
+    },
+    "/portal_config/{configId}": {
+      "schema": {
+        "$ref": "#/entities/PortalConfig"
+      },
+      "description": "Singleton portal identity configuration stored at /portal_config/main."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Trusted admin role documents keyed by Firebase Auth UID."
+    }
+  }
+}

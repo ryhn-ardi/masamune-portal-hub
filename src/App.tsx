@@ -4,6 +4,7 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { ExternalLink, RotateCcw, Terminal } from 'lucide-react';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { AdminDashboardModal } from './components/AdminDashboardModal';
@@ -17,55 +18,80 @@ import {
   type PortalApp,
   type PortalIdentity,
 } from './data/portalData';
+import { auth } from './firebase';
 import { useTheme } from './hooks/useTheme';
 import {
-  fetchPortalData,
+  checkIsAdminUser,
   getSafeExternalHref,
-  logoutAdminAccount,
-  type AdminLoginResponse,
-} from './services/portalApi';
-
-interface AdminSessionState {
-  token: string;
-  username: string;
-  managedByEnv: boolean;
-  expiresAt: number;
-}
+  loadCloudPortalSnapshot,
+} from './services/firebasePortal';
 
 export default function App() {
   const { theme, setTheme } = useTheme();
   const [identity, setIdentity] = useState<PortalIdentity>(PORTAL_IDENTITY);
   const [apps, setApps] = useState<PortalApp[]>(PORTAL_APPS);
+  const [hasCloudApps, setHasCloudApps] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState('Semua');
 
-  // Admin auth held strictly in React memory (never persisted to localStorage)
-  const [adminSession, setAdminSession] = useState<AdminSessionState | null>(null);
+  // Firebase Auth & Admin State
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [checkingRole, setCheckingRole] = useState(false);
+
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [dashboardOpen, setDashboardOpen] = useState(false);
 
+  // Subscribe to Firebase Auth readiness
   useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setCurrentUser(user);
+      if (!user) {
+        setIsAdmin(false);
+        setAuthReady(true);
+        return;
+      }
+      setCheckingRole(true);
+      try {
+        const adminOk = await checkIsAdminUser(user);
+        setIsAdmin(adminOk);
+        if (adminOk && authModalOpen) {
+          setAuthModalOpen(false);
+          setDashboardOpen(true);
+        }
+      } finally {
+        setCheckingRole(false);
+        setAuthReady(true);
+      }
+    });
+    return unsubscribe;
+  }, [authModalOpen]);
+
+  // Load portal data from Firestore once auth SDK is ready
+  useEffect(() => {
+    if (!authReady) return;
     let active = true;
-    fetchPortalData()
+    loadCloudPortalSnapshot()
       .then((snapshot) => {
         if (!active) return;
         setIdentity(snapshot.identity);
         setApps(snapshot.apps);
+        setHasCloudApps(snapshot.hasCloudApps);
       })
-      .catch(() => {
-        // Keep seeded initial data if API is unreachable
+      .catch((err) => {
+        console.error('Gagal memuat snapshot Firestore:', err);
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [authReady]);
 
   const categories = useMemo(() => {
     const unique = Array.from(new Set(apps.map((app) => app.category)));
     return ['Semua', ...unique];
   }, [apps]);
 
-  // Reset active category if it no longer exists after admin edits/deletes
   useEffect(() => {
     if (activeCategory !== 'Semua' && !categories.includes(activeCategory)) {
       setActiveCategory('Semua');
@@ -96,37 +122,16 @@ export default function App() {
   };
 
   const handleOpenAdmin = () => {
-    if (adminSession && adminSession.expiresAt > Date.now()) {
+    if (currentUser && isAdmin) {
       setDashboardOpen(true);
     } else {
-      setAdminSession(null);
       setAuthModalOpen(true);
     }
   };
 
-  const handleAuthenticated = (session: AdminLoginResponse) => {
-    setAdminSession({
-      token: session.token,
-      username: session.username,
-      managedByEnv: session.managedByEnv,
-      expiresAt: session.expiresAt,
-    });
-    setAuthModalOpen(false);
-    setDashboardOpen(true);
-  };
-
   const handleLogout = async () => {
-    if (adminSession) {
-      await logoutAdminAccount(adminSession.token);
-    }
-    setAdminSession(null);
+    await signOut(auth);
     setDashboardOpen(false);
-  };
-
-  const handleSessionExpired = () => {
-    setAdminSession(null);
-    setDashboardOpen(false);
-    setAuthModalOpen(true);
   };
 
   return (
@@ -143,7 +148,7 @@ export default function App() {
         theme={theme}
         onSelectTheme={setTheme}
         totalTools={apps.length}
-        isAdmin={Boolean(adminSession)}
+        isAdmin={Boolean(currentUser && isAdmin)}
         onOpenAdmin={handleOpenAdmin}
       />
 
@@ -321,22 +326,26 @@ export default function App() {
       <AdminAuthModal
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={handleAuthenticated}
+        currentUser={currentUser}
+        isAdmin={isAdmin}
+        checkingRole={checkingRole}
       />
 
-      {adminSession && (
+      {currentUser && isAdmin && (
         <AdminDashboardModal
           isOpen={dashboardOpen}
           onClose={() => setDashboardOpen(false)}
-          token={adminSession.token}
-          adminUsername={adminSession.username}
-          managedByEnv={adminSession.managedByEnv}
+          adminUid={currentUser.uid}
+          adminEmail={currentUser.email || 'Admin'}
           identity={identity}
           apps={apps}
-          onAppsUpdated={setApps}
+          hasCloudApps={hasCloudApps}
+          onAppsUpdated={(nextApps, cloudFlag) => {
+            setApps(nextApps);
+            setHasCloudApps(cloudFlag);
+          }}
           onIdentityUpdated={setIdentity}
           onLogout={handleLogout}
-          onSessionExpired={handleSessionExpired}
         />
       )}
     </div>

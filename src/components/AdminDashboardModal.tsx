@@ -2,10 +2,10 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   Atom,
   Check,
+  CloudUpload,
   Compass,
   Cpu,
   Edit3,
-  KeyRound,
   Languages,
   Layers,
   LogOut,
@@ -19,26 +19,24 @@ import {
 } from 'lucide-react';
 import type { AppIconKey, PortalApp, PortalIdentity } from '../data/portalData';
 import {
-  ApiError,
-  changeAdminPassword,
-  createPortalApp,
-  deletePortalApp,
-  updatePortalApp,
-  updatePortalIdentity,
-} from '../services/portalApi';
+  createCloudApp,
+  deleteCloudApp,
+  saveCloudIdentity,
+  seedDefaultAppsToCloud,
+  updateCloudApp,
+} from '../services/firebasePortal';
 
 interface AdminDashboardModalProps {
   isOpen: boolean;
   onClose: () => void;
-  token: string;
-  adminUsername: string;
-  managedByEnv: boolean;
+  adminUid: string;
+  adminEmail: string;
   identity: PortalIdentity;
   apps: PortalApp[];
-  onAppsUpdated: (apps: PortalApp[]) => void;
+  hasCloudApps: boolean;
+  onAppsUpdated: (apps: PortalApp[], hasCloudApps: boolean) => void;
   onIdentityUpdated: (identity: PortalIdentity) => void;
   onLogout: () => void;
-  onSessionExpired: () => void;
 }
 
 const ICON_OPTIONS: { key: AppIconKey; label: string; Icon: typeof Terminal }[] = [
@@ -57,15 +55,14 @@ const QUICK_CATEGORIES = ['Utilitas', 'Edukasi', 'Eksperimen'];
 export function AdminDashboardModal({
   isOpen,
   onClose,
-  token,
-  adminUsername,
-  managedByEnv,
+  adminUid,
+  adminEmail,
   identity,
   apps,
+  hasCloudApps,
   onAppsUpdated,
   onIdentityUpdated,
   onLogout,
-  onSessionExpired,
 }: AdminDashboardModalProps) {
   const [activeTab, setActiveTab] = useState<'apps' | 'identity'>('apps');
 
@@ -81,10 +78,6 @@ export function AdminDashboardModal({
 
   // Identity Form State
   const [identityDraft, setIdentityDraft] = useState<PortalIdentity>(identity);
-
-  // Password Change State
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -135,16 +128,24 @@ export function AdminDashboardModal({
     setFeedback(null);
   };
 
-  const handleApiError = (err: unknown, fallback: string) => {
-    if (err instanceof ApiError) {
-      if (err.status === 401) {
-        onSessionExpired();
-        return;
-      }
-      setFeedback({ type: 'error', message: err.message });
-      return;
+  const handleSeedCloud = async () => {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const seeded = await seedDefaultAppsToCloud(adminUid);
+      onAppsUpdated(seeded, true);
+      setFeedback({
+        type: 'success',
+        message: '6 modul awal & konfigurasi berhasil disimpan ke Firestore.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Gagal menyinkronkan data awal.',
+      });
+    } finally {
+      setSaving(false);
     }
-    setFeedback({ type: 'error', message: fallback });
   };
 
   const handleSaveApp = async (e: FormEvent) => {
@@ -163,18 +164,34 @@ export function AdminDashboardModal({
       };
 
       if (editingId) {
-        const res = await updatePortalApp(token, editingId, payload);
-        onAppsUpdated(res.apps);
-        setFeedback({ type: 'success', message: `Modul "${res.app.name}" berhasil diperbarui.` });
+        const updated = await updateCloudApp(editingId, payload);
+        const nextList = apps
+          .map((item) => (item.id === editingId ? updated : item))
+          .sort((a, b) => a.code.localeCompare(b.code));
+        onAppsUpdated(nextList, true);
+        setFeedback({
+          type: 'success',
+          message: `Modul "${updated.name}" berhasil diperbarui di Firestore.`,
+        });
         resetAppForm();
       } else {
-        const res = await createPortalApp(token, payload);
-        onAppsUpdated(res.apps);
-        setFeedback({ type: 'success', message: `Modul "${res.app.name}" berhasil ditambahkan.` });
+        const created = await createCloudApp(adminUid, payload);
+        const baseList = hasCloudApps ? apps : [];
+        const nextList = [...baseList, created].sort((a, b) =>
+          a.code.localeCompare(b.code)
+        );
+        onAppsUpdated(nextList, true);
+        setFeedback({
+          type: 'success',
+          message: `Modul "${created.name}" berhasil disimpan ke Firestore.`,
+        });
         resetAppForm();
       }
     } catch (err) {
-      handleApiError(err, 'Gagal menyimpan aplikasi.');
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Gagal menyimpan aplikasi.',
+      });
     } finally {
       setSaving(false);
     }
@@ -189,13 +206,20 @@ export function AdminDashboardModal({
     setSaving(true);
     setFeedback(null);
     try {
-      const res = await deletePortalApp(token, id);
-      onAppsUpdated(res.apps);
+      await deleteCloudApp(id);
+      const nextList = apps.filter((item) => item.id !== id);
+      onAppsUpdated(nextList, nextList.length > 0);
       if (editingId === id) resetAppForm();
       setConfirmDeleteId(null);
-      setFeedback({ type: 'success', message: 'Modul berhasil dihapus dari portal.' });
+      setFeedback({
+        type: 'success',
+        message: 'Modul berhasil dihapus dari Firestore.',
+      });
     } catch (err) {
-      handleApiError(err, 'Gagal menghapus aplikasi.');
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Gagal menghapus aplikasi.',
+      });
     } finally {
       setSaving(false);
     }
@@ -206,27 +230,17 @@ export function AdminDashboardModal({
     setSaving(true);
     setFeedback(null);
     try {
-      const res = await updatePortalIdentity(token, identityDraft);
-      onIdentityUpdated(res.identity);
-      setFeedback({ type: 'success', message: 'Identitas portal berhasil disimpan.' });
+      const saved = await saveCloudIdentity(identityDraft);
+      onIdentityUpdated(saved);
+      setFeedback({
+        type: 'success',
+        message: 'Identitas portal berhasil disimpan ke Firestore.',
+      });
     } catch (err) {
-      handleApiError(err, 'Gagal menyimpan identitas portal.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleChangePassword = async (e: FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    setFeedback(null);
-    try {
-      await changeAdminPassword(token, currentPassword, newPassword);
-      setCurrentPassword('');
-      setNewPassword('');
-      setFeedback({ type: 'success', message: 'Password admin berhasil diperbarui.' });
-    } catch (err) {
-      handleApiError(err, 'Gagal memperbarui password.');
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Gagal menyimpan identitas portal.',
+      });
     } finally {
       setSaving(false);
     }
@@ -260,7 +274,7 @@ export function AdminDashboardModal({
                   className="font-mono text-[11px] tracking-widest uppercase"
                   style={{ color: 'var(--accent-primary)' }}
                 >
-                  SESI ADMIN AKTIF · {adminUsername}
+                  ADMIN FIRESTORE · {adminEmail}
                 </p>
                 <h2
                   id="admin-console-title"
@@ -303,59 +317,77 @@ export function AdminDashboardModal({
 
           {/* Sub-Nav Tabs */}
           <div
-            className="flex items-center gap-2 border-b px-5 py-2.5 sm:px-6"
+            className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-2.5 sm:px-6"
             style={{
               borderColor: 'var(--border-subtle)',
               backgroundColor: 'var(--bg-canvas)',
             }}
           >
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('apps');
-                setFeedback(null);
-              }}
-              className="hud-focus chamfer-sm px-3.5 py-1.5 font-mono text-xs font-semibold tracking-wider cursor-pointer"
-              style={{
-                backgroundColor:
-                  activeTab === 'apps'
-                    ? 'var(--accent-primary)'
-                    : 'var(--bg-surface)',
-                color:
-                  activeTab === 'apps'
-                    ? 'var(--text-on-accent)'
-                    : 'var(--text-secondary)',
-              }}
-            >
-              KELOLA WEB APPS ({apps.length})
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('apps');
+                  setFeedback(null);
+                }}
+                className="hud-focus chamfer-sm px-3.5 py-1.5 font-mono text-xs font-semibold tracking-wider cursor-pointer"
+                style={{
+                  backgroundColor:
+                    activeTab === 'apps'
+                      ? 'var(--accent-primary)'
+                      : 'var(--bg-surface)',
+                  color:
+                    activeTab === 'apps'
+                      ? 'var(--text-on-accent)'
+                      : 'var(--text-secondary)',
+                }}
+              >
+                KELOLA WEB APPS ({apps.length})
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('identity');
-                setFeedback(null);
-              }}
-              className="hud-focus chamfer-sm px-3.5 py-1.5 font-mono text-xs font-semibold tracking-wider cursor-pointer"
-              style={{
-                backgroundColor:
-                  activeTab === 'identity'
-                    ? 'var(--accent-primary)'
-                    : 'var(--bg-surface)',
-                color:
-                  activeTab === 'identity'
-                    ? 'var(--text-on-accent)'
-                    : 'var(--text-secondary)',
-              }}
-            >
-              IDENTITAS &amp; KEAMANAN
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('identity');
+                  setFeedback(null);
+                }}
+                className="hud-focus chamfer-sm px-3.5 py-1.5 font-mono text-xs font-semibold tracking-wider cursor-pointer"
+                style={{
+                  backgroundColor:
+                    activeTab === 'identity'
+                      ? 'var(--accent-primary)'
+                      : 'var(--bg-surface)',
+                  color:
+                    activeTab === 'identity'
+                      ? 'var(--text-on-accent)'
+                      : 'var(--text-secondary)',
+                }}
+              >
+                IDENTITAS PORTAL
+              </button>
+            </div>
+
+            {!hasCloudApps && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleSeedCloud}
+                className="hud-focus chamfer-sm inline-flex items-center gap-1.5 border px-3 py-1.5 font-mono text-[11px] font-semibold tracking-wider cursor-pointer disabled:opacity-50"
+                style={{
+                  borderColor: 'var(--accent-primary)',
+                  color: 'var(--accent-primary)',
+                }}
+              >
+                <CloudUpload className="h-3.5 w-3.5" />
+                <span>IMPOR 6 DATA CONTOH KE CLOUD</span>
+              </button>
+            )}
           </div>
 
           {/* Feedback Banner */}
           {feedback && (
             <div
-              className="border-b px-5 py-2.5 font-mono text-xs sm:px-6"
+              className="border-b px-5 py-2.5 font-mono text-xs break-words sm:px-6"
               style={{
                 borderColor:
                   feedback.type === 'error'
@@ -412,6 +444,8 @@ export function AdminDashboardModal({
                       <input
                         type="text"
                         required
+                        minLength={2}
+                        maxLength={24}
                         value={appCode}
                         onChange={(e) => setAppCode(e.target.value)}
                         placeholder="SYS // 07"
@@ -431,6 +465,8 @@ export function AdminDashboardModal({
                       <input
                         type="text"
                         required
+                        minLength={2}
+                        maxLength={32}
                         value={appCategory}
                         onChange={(e) => setAppCategory(e.target.value)}
                         placeholder="Utilitas"
@@ -475,6 +511,8 @@ export function AdminDashboardModal({
                     <input
                       type="text"
                       required
+                      minLength={2}
+                      maxLength={80}
                       value={appName}
                       onChange={(e) => setAppName(e.target.value)}
                       placeholder="Contoh: Markdown Pitch Deck"
@@ -494,9 +532,10 @@ export function AdminDashboardModal({
                     <input
                       type="url"
                       required
+                      maxLength={300}
                       value={appUrl}
                       onChange={(e) => setAppUrl(e.target.value)}
-                      placeholder="https://tool.masamune.dev"
+                      placeholder="https://tool.domainkamu.com"
                       className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
                       style={{
                         backgroundColor: 'var(--bg-canvas)',
@@ -541,11 +580,12 @@ export function AdminDashboardModal({
 
                   <div>
                     <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
-                      Deskripsi Singkat (1–2 Baris)
+                      Deskripsi Singkat (6–240 Karakter)
                     </label>
                     <textarea
                       required
                       rows={3}
+                      minLength={6}
                       maxLength={240}
                       value={appDescription}
                       onChange={(e) => setAppDescription(e.target.value)}
@@ -576,7 +616,7 @@ export function AdminDashboardModal({
                     ) : (
                       <>
                         <Plus className="h-4 w-4" />
-                        <span>{saving ? 'MENAMBAHKAN...' : 'TAMBAHKAN KE PORTAL'}</span>
+                        <span>{saving ? 'MENYIMPAN...' : 'TAMBAHKAN KE CLOUD'}</span>
                       </>
                     )}
                   </button>
@@ -584,12 +624,34 @@ export function AdminDashboardModal({
 
                 {/* Right: Existing Web List */}
                 <div className="space-y-3 lg:col-span-7">
-                  <h3
-                    className="font-mono text-sm font-bold tracking-wider uppercase"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    Daftar Web Terdaftar ({apps.length})
-                  </h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3
+                      className="font-mono text-sm font-bold tracking-wider uppercase"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      Daftar Web ({apps.length})
+                    </h3>
+                    <span
+                      className="font-mono text-[11px]"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {hasCloudApps ? 'SYNC: FIRESTORE' : 'MODE: CONTOH LOKAL'}
+                    </span>
+                  </div>
+
+                  {!hasCloudApps && (
+                    <p
+                      className="chamfer-sm border p-3 text-xs"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-canvas)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      Database cloud masih kosong sehingga halaman menampilkan 6 contoh lokal.
+                      Tambahkan web baru atau klik <strong>IMPOR 6 DATA CONTOH KE CLOUD</strong> di atas untuk mengedit/menghapusnya di Firestore.
+                    </p>
+                  )}
 
                   <div className="space-y-2.5">
                     {apps.map((item) => {
@@ -628,49 +690,51 @@ export function AdminDashboardModal({
                             </p>
                           </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => startEditApp(item)}
-                              className="hud-focus chamfer-sm inline-flex items-center gap-1 border px-2.5 py-1.5 font-mono text-[11px] font-semibold cursor-pointer"
-                              style={{
-                                borderColor: 'var(--border-subtle)',
-                                color: 'var(--text-primary)',
-                              }}
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                              <span>Edit</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteApp(item.id)}
-                              className="hud-focus chamfer-sm inline-flex items-center gap-1 border px-2.5 py-1.5 font-mono text-[11px] font-semibold cursor-pointer"
-                              style={{
-                                borderColor: 'var(--border-secondary)',
-                                backgroundColor: isConfirming
-                                  ? 'var(--accent-secondary)'
-                                  : 'transparent',
-                                color: isConfirming
-                                  ? 'var(--text-on-accent)'
-                                  : 'var(--accent-secondary)',
-                              }}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              <span>{isConfirming ? 'Yakin Hapus?' : 'Hapus'}</span>
-                            </button>
-
-                            {isConfirming && (
+                          {hasCloudApps && (
+                            <div className="flex items-center gap-2 shrink-0">
                               <button
                                 type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="font-mono text-[11px] underline cursor-pointer"
-                                style={{ color: 'var(--text-muted)' }}
+                                onClick={() => startEditApp(item)}
+                                className="hud-focus chamfer-sm inline-flex items-center gap-1 border px-2.5 py-1.5 font-mono text-[11px] font-semibold cursor-pointer"
+                                style={{
+                                  borderColor: 'var(--border-subtle)',
+                                  color: 'var(--text-primary)',
+                                }}
                               >
-                                Batal
+                                <Edit3 className="h-3.5 w-3.5" />
+                                <span>Edit</span>
                               </button>
-                            )}
-                          </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteApp(item.id)}
+                                className="hud-focus chamfer-sm inline-flex items-center gap-1 border px-2.5 py-1.5 font-mono text-[11px] font-semibold cursor-pointer"
+                                style={{
+                                  borderColor: 'var(--border-secondary)',
+                                  backgroundColor: isConfirming
+                                    ? 'var(--accent-secondary)'
+                                    : 'transparent',
+                                  color: isConfirming
+                                    ? 'var(--text-on-accent)'
+                                    : 'var(--accent-secondary)',
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>{isConfirming ? 'Yakin Hapus?' : 'Hapus'}</span>
+                              </button>
+
+                              {isConfirming && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="font-mono text-[11px] underline cursor-pointer"
+                                  style={{ color: 'var(--text-muted)' }}
+                                >
+                                  Batal
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -678,73 +742,32 @@ export function AdminDashboardModal({
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
-                {/* Identity Settings */}
-                <form
-                  onSubmit={handleSaveIdentity}
-                  className="space-y-4 lg:col-span-7"
+              <form
+                onSubmit={handleSaveIdentity}
+                className="mx-auto max-w-2xl space-y-4"
+              >
+                <h3
+                  className="font-mono text-sm font-bold tracking-wider uppercase"
+                  style={{ color: 'var(--accent-primary)' }}
                 >
-                  <h3
-                    className="font-mono text-sm font-bold tracking-wider uppercase"
-                    style={{ color: 'var(--accent-primary)' }}
-                  >
-                    Identitas &amp; Tautan Portal
-                  </h3>
+                  Identitas, Domain &amp; Tautan Portal
+                </h3>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
-                        Nama Brand
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={identityDraft.brandName}
-                        onChange={(e) =>
-                          setIdentityDraft({ ...identityDraft, brandName: e.target.value })
-                        }
-                        className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
-                        style={{
-                          backgroundColor: 'var(--bg-canvas)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }}
-                      />
-                    </div>
-
-                    <div>
-                      <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
-                        Kode Brand
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={identityDraft.brandCode}
-                        onChange={(e) =>
-                          setIdentityDraft({ ...identityDraft, brandCode: e.target.value })
-                        }
-                        className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
-                        style={{
-                          backgroundColor: 'var(--bg-canvas)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }}
-                      />
-                    </div>
-                  </div>
-
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
-                      Tagline / Bio Singkat
+                      Nama Brand
                     </label>
                     <input
                       type="text"
                       required
-                      value={identityDraft.tagline}
+                      minLength={2}
+                      maxLength={48}
+                      value={identityDraft.brandName}
                       onChange={(e) =>
-                        setIdentityDraft({ ...identityDraft, tagline: e.target.value })
+                        setIdentityDraft({ ...identityDraft, brandName: e.target.value })
                       }
-                      className="hud-focus chamfer-sm w-full border px-3 py-2 text-xs outline-none"
+                      className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
                       style={{
                         backgroundColor: 'var(--bg-canvas)',
                         borderColor: 'var(--border-subtle)',
@@ -753,221 +776,210 @@ export function AdminDashboardModal({
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
-                        Domain Utama
-                      </label>
-                      <input
-                        type="url"
-                        required
-                        value={identityDraft.domain}
-                        onChange={(e) =>
-                          setIdentityDraft({ ...identityDraft, domain: e.target.value })
-                        }
-                        className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
-                        style={{
-                          backgroundColor: 'var(--bg-canvas)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }}
-                      />
-                    </div>
-
-                    <div>
-                      <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
-                        Versi Sistem
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={identityDraft.version}
-                        onChange={(e) =>
-                          setIdentityDraft({ ...identityDraft, version: e.target.value })
-                        }
-                        className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
-                        style={{
-                          backgroundColor: 'var(--bg-canvas)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <div>
-                      <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
-                        URL GitHub
-                      </label>
-                      <input
-                        type="url"
-                        required
-                        value={identityDraft.socials.github}
-                        onChange={(e) =>
-                          setIdentityDraft({
-                            ...identityDraft,
-                            socials: { ...identityDraft.socials, github: e.target.value },
-                          })
-                        }
-                        className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
-                        style={{
-                          backgroundColor: 'var(--bg-canvas)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }}
-                      />
-                    </div>
-
-                    <div>
-                      <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
-                        URL Instagram
-                      </label>
-                      <input
-                        type="url"
-                        required
-                        value={identityDraft.socials.instagram}
-                        onChange={(e) =>
-                          setIdentityDraft({
-                            ...identityDraft,
-                            socials: { ...identityDraft.socials, instagram: e.target.value },
-                          })
-                        }
-                        className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
-                        style={{
-                          backgroundColor: 'var(--bg-canvas)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }}
-                      />
-                    </div>
-
-                    <div>
-                      <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
-                        Email
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={identityDraft.socials.email}
-                        onChange={(e) =>
-                          setIdentityDraft({
-                            ...identityDraft,
-                            socials: { ...identityDraft.socials, email: e.target.value },
-                          })
-                        }
-                        className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
-                        style={{
-                          backgroundColor: 'var(--bg-canvas)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={saving}
-                    className="hud-focus chamfer-btn px-5 py-2.5 font-mono text-xs font-semibold tracking-wider cursor-pointer disabled:opacity-50"
-                    style={{
-                      backgroundColor: 'var(--accent-primary)',
-                      color: 'var(--text-on-accent)',
-                    }}
-                  >
-                    {saving ? 'MENYIMPAN...' : 'SIMPAN IDENTITAS'}
-                  </button>
-                </form>
-
-                {/* Security / Password Change */}
-                <div className="space-y-4 lg:col-span-5">
-                  <div className="flex items-center gap-2">
-                    <KeyRound
-                      className="h-4 w-4"
-                      style={{ color: 'var(--accent-secondary)' }}
+                  <div>
+                    <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
+                      Kode Brand
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={24}
+                      value={identityDraft.brandCode}
+                      onChange={(e) =>
+                        setIdentityDraft({ ...identityDraft, brandCode: e.target.value })
+                      }
+                      className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
                     />
-                    <h3
-                      className="font-mono text-sm font-bold tracking-wider uppercase"
-                      style={{ color: 'var(--accent-secondary)' }}
-                    >
-                      Keamanan Password Admin
-                    </h3>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
+                    Tagline / Bio Singkat
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={4}
+                    maxLength={200}
+                    value={identityDraft.tagline}
+                    onChange={(e) =>
+                      setIdentityDraft({ ...identityDraft, tagline: e.target.value })
+                    }
+                    className="hud-focus chamfer-sm w-full border px-3 py-2 text-xs outline-none"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
+                      Domain Utama
+                    </label>
+                    <input
+                      type="url"
+                      required
+                      maxLength={300}
+                      value={identityDraft.domain}
+                      onChange={(e) =>
+                        setIdentityDraft({ ...identityDraft, domain: e.target.value })
+                      }
+                      className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
                   </div>
 
-                  {managedByEnv ? (
-                    <div
-                      className="chamfer-sm border p-4 text-xs leading-relaxed"
+                  <div>
+                    <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
+                      Versi Sistem
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={24}
+                      value={identityDraft.version}
+                      onChange={(e) =>
+                        setIdentityDraft({ ...identityDraft, version: e.target.value })
+                      }
+                      className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
                       style={{
-                        borderColor: 'var(--border-subtle)',
                         backgroundColor: 'var(--bg-canvas)',
-                        color: 'var(--text-secondary)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
                       }}
-                    >
-                      Password admin saat ini dikelola melalui secret lingkungan server (
-                      <span className="font-mono">ADMIN_PASSCODE</span>). Untuk
-                      mengubahnya, perbarui nilai secret pada pengaturan deployment.
-                    </div>
-                  ) : (
-                    <form
-                      onSubmit={handleChangePassword}
-                      className="chamfer-sm space-y-3 border p-4"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
+                      Hak Cipta
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={48}
+                      value={identityDraft.copyrightName}
+                      onChange={(e) =>
+                        setIdentityDraft({
+                          ...identityDraft,
+                          copyrightName: e.target.value,
+                        })
+                      }
+                      className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
                       style={{
-                        borderColor: 'var(--border-subtle)',
                         backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
                       }}
-                    >
-                      <div>
-                        <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
-                          Password Saat Ini
-                        </label>
-                        <input
-                          type="password"
-                          required
-                          value={currentPassword}
-                          onChange={(e) => setCurrentPassword(e.target.value)}
-                          className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
-                          style={{
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'var(--border-subtle)',
-                            color: 'var(--text-primary)',
-                          }}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
-                          Password Baru (Min. 8 Karakter)
-                        </label>
-                        <input
-                          type="password"
-                          required
-                          minLength={8}
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
-                          style={{
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'var(--border-subtle)',
-                            color: 'var(--text-primary)',
-                          }}
-                        />
-                      </div>
-
-                      <button
-                        type="submit"
-                        disabled={saving}
-                        className="hud-focus chamfer-btn w-full border px-4 py-2 font-mono text-xs font-semibold tracking-wider cursor-pointer"
-                        style={{
-                          borderColor: 'var(--border-secondary)',
-                          color: 'var(--accent-secondary)',
-                        }}
-                      >
-                        PERBARUI PASSWORD
-                      </button>
-                    </form>
-                  )}
+                    />
+                  </div>
                 </div>
-              </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
+                      URL GitHub
+                    </label>
+                    <input
+                      type="url"
+                      required
+                      maxLength={300}
+                      value={identityDraft.socials.github}
+                      onChange={(e) =>
+                        setIdentityDraft({
+                          ...identityDraft,
+                          socials: { ...identityDraft.socials, github: e.target.value },
+                        })
+                      }
+                      className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
+                      URL Instagram
+                    </label>
+                    <input
+                      type="url"
+                      required
+                      maxLength={300}
+                      value={identityDraft.socials.instagram}
+                      onChange={(e) =>
+                        setIdentityDraft({
+                          ...identityDraft,
+                          socials: {
+                            ...identityDraft.socials,
+                            instagram: e.target.value,
+                          },
+                        })
+                      }
+                      className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block font-mono text-[11px] uppercase" style={{ color: 'var(--text-secondary)' }}>
+                      Email Kontak
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={160}
+                      value={identityDraft.socials.email}
+                      onChange={(e) =>
+                        setIdentityDraft({
+                          ...identityDraft,
+                          socials: { ...identityDraft.socials, email: e.target.value },
+                        })
+                      }
+                      className="hud-focus chamfer-sm w-full border px-3 py-2 font-mono text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="hud-focus chamfer-btn px-5 py-2.5 font-mono text-xs font-semibold tracking-wider cursor-pointer disabled:opacity-50"
+                  style={{
+                    backgroundColor: 'var(--accent-primary)',
+                    color: 'var(--text-on-accent)',
+                  }}
+                >
+                  {saving ? 'MENYIMPAN...' : 'SIMPAN IDENTITAS KE CLOUD'}
+                </button>
+              </form>
             )}
           </div>
         </div>

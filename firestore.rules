@@ -1,0 +1,179 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'reyhan.masamune@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidHttpUrl(val) {
+      return val is string && val.size() >= 8 && val.size() <= 300 && val.matches('^https?://.+');
+    }
+
+    function isValidIcon(val) {
+      return val is string && val in ['terminal', 'qr', 'atom', 'languages', 'waves', 'layers', 'cpu', 'compass'];
+    }
+
+    function isValidPortalApp(data) {
+      return data.keys().hasAll([
+        'code',
+        'name',
+        'category',
+        'description',
+        'url',
+        'icon',
+        'isPublic',
+        'ownerId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'code',
+        'name',
+        'category',
+        'description',
+        'url',
+        'icon',
+        'isPublic',
+        'ownerId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.code is string && data.code.size() >= 2 && data.code.size() <= 24 &&
+      data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+      data.category is string && data.category.size() >= 2 && data.category.size() <= 32 &&
+      data.description is string && data.description.size() >= 6 && data.description.size() <= 240 &&
+      isValidHttpUrl(data.url) &&
+      isValidIcon(data.icon) &&
+      data.isPublic is bool &&
+      data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPortalConfig(data) {
+      return data.keys().hasAll([
+        'brandName',
+        'brandCode',
+        'tagline',
+        'domain',
+        'version',
+        'copyrightName',
+        'githubUrl',
+        'instagramUrl',
+        'contactEmail',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'brandName',
+        'brandCode',
+        'tagline',
+        'domain',
+        'version',
+        'copyrightName',
+        'githubUrl',
+        'instagramUrl',
+        'contactEmail',
+        'updatedAt'
+      ]) &&
+      data.brandName is string && data.brandName.size() >= 2 && data.brandName.size() <= 48 &&
+      data.brandCode is string && data.brandCode.size() >= 2 && data.brandCode.size() <= 24 &&
+      data.tagline is string && data.tagline.size() >= 4 && data.tagline.size() <= 200 &&
+      isValidHttpUrl(data.domain) &&
+      data.version is string && data.version.size() >= 2 && data.version.size() <= 24 &&
+      data.copyrightName is string && data.copyrightName.size() >= 2 && data.copyrightName.size() <= 48 &&
+      isValidHttpUrl(data.githubUrl) &&
+      isValidHttpUrl(data.instagramUrl) &&
+      data.contactEmail is string && data.contactEmail.size() >= 5 && data.contactEmail.size() <= 160 &&
+      data.updatedAt is timestamp;
+    }
+
+    match /apps/{appId} {
+      allow get: if isValidId(appId) && (existing().isPublic == true || isAdmin());
+      allow list: if resource.data.isPublic == true || isAdmin();
+      allow create: if isValidId(appId) &&
+        isAdmin() &&
+        isValidPortalApp(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(appId) &&
+        isAdmin() &&
+        isValidPortalApp(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'code',
+          'name',
+          'category',
+          'description',
+          'url',
+          'icon',
+          'isPublic',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(appId) && isAdmin();
+    }
+
+    match /portal_config/{configId} {
+      allow get: if configId == 'main';
+      allow list: if false;
+      allow create: if configId == 'main' &&
+        isAdmin() &&
+        isValidPortalConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if configId == 'main' &&
+        isAdmin() &&
+        isValidPortalConfig(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'brandName',
+          'brandCode',
+          'tagline',
+          'domain',
+          'version',
+          'copyrightName',
+          'githubUrl',
+          'instagramUrl',
+          'contactEmail',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isAdmin();
+      allow list, create, update, delete: if false;
+    }
+
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+  }
+}

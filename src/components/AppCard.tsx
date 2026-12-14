@@ -10,7 +10,7 @@ import {
   Waves,
 } from 'lucide-react';
 import { AppIconKey, PortalApp } from '../data/portalData';
-import { getSafeExternalHref } from '../services/portalApi';
+import { getSafeExternalHref } from '../services/firebasePortal';
 
 interface AppCardProps {
   app: PortalApp;

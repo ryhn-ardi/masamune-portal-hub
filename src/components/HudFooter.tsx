@@ -1,7 +1,7 @@
 import { Github, Globe, Instagram, Mail } from 'lucide-react';
 import { PortalIdentity } from '../data/portalData';
 import { PortalTheme } from '../hooks/useTheme';
-import { getSafeExternalHref, getSafeMailtoHref } from '../services/portalApi';
+import { getSafeExternalHref, getSafeMailtoHref } from '../services/firebasePortal';
 
 interface HudFooterProps {
   identity: PortalIdentity;
