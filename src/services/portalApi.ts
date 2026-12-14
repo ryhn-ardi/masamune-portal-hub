@@ -53,6 +53,17 @@ export function getSafeMailtoHref(rawEmail: string): string {
 }
 
 async function parseJsonResponse<T>(res: Response): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    if (res.status === 404 || res.status === 405 || res.ok) {
+      throw new ApiError(
+        'Backend API (/api) tidak aktif di hosting ini. Jika di-deploy statis di Vercel, server.ts tidak berjalan otomatis.',
+        res.status || 404
+      );
+    }
+    throw new ApiError('Respon server tidak valid.', res.status || 500);
+  }
+
   const payload = (await res.json().catch(() => ({}))) as {
     error?: string;
     retryAfterSeconds?: number;

@@ -28,6 +28,7 @@ export function AdminAuthModal({
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [backendUnavailable, setBackendUnavailable] = useState(false);
   const [lockSeconds, setLockSeconds] = useState(0);
 
   useEffect(() => {
@@ -35,6 +36,7 @@ export function AdminAuthModal({
     let active = true;
     setLoadingStatus(true);
     setErrorMsg(null);
+    setBackendUnavailable(false);
     setPassword('');
     setConfirmPassword('');
 
@@ -44,8 +46,14 @@ export function AdminAuthModal({
         setStatus(res);
         setUsername(res.defaultUsername || 'admin');
       })
-      .catch(() => {
+      .catch((err) => {
         if (!active) return;
+        setBackendUnavailable(true);
+        setErrorMsg(
+          err instanceof ApiError
+            ? err.message
+            : 'Tidak dapat terhubung ke server backend (/api).'
+        );
         setStatus({
           configured: true,
           managedByEnv: false,
@@ -86,7 +94,7 @@ export function AdminAuthModal({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (submitting || lockSeconds > 0) return;
+    if (submitting || lockSeconds > 0 || backendUnavailable) return;
     setErrorMsg(null);
 
     if (isFirstRunSetup) {
@@ -349,7 +357,7 @@ export function AdminAuthModal({
 
                 <button
                   type="submit"
-                  disabled={submitting || lockSeconds > 0}
+                  disabled={submitting || lockSeconds > 0 || backendUnavailable}
                   className="hud-focus chamfer-btn px-5 py-2 font-mono text-xs font-semibold tracking-wider cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   style={{
                     backgroundColor: 'var(--accent-primary)',
