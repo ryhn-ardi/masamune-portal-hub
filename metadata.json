@@ -1,0 +1,6 @@
+{
+  "name": "MASAMUNE // HUB — Portal Web Apps & Tools",
+  "description": "Portal direktori web apps, utilitas, edukasi, dan eksperimen digital dengan antarmuka HUD Futuristik & Cyber-Techwear Dual Tema.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
