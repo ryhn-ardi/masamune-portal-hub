@@ -52,6 +52,22 @@ export function getSafeMailtoHref(rawEmail: string): string {
   return '#';
 }
 
+function extractErrorMessage(rawError: unknown): string | null {
+  if (typeof rawError === 'string' && rawError.trim()) {
+    return rawError.trim();
+  }
+  if (typeof rawError === 'object' && rawError !== null) {
+    const obj = rawError as Record<string, unknown>;
+    if (typeof obj.message === 'string' && obj.message.trim()) {
+      return obj.message.trim();
+    }
+    if (typeof obj.error === 'string' && obj.error.trim()) {
+      return obj.error.trim();
+    }
+  }
+  return null;
+}
+
 async function parseJsonResponse<T>(res: Response): Promise<T> {
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
@@ -65,15 +81,22 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
   }
 
   const payload = (await res.json().catch(() => ({}))) as {
-    error?: string;
+    error?: unknown;
+    message?: unknown;
     retryAfterSeconds?: number;
   };
   if (!res.ok) {
-    throw new ApiError(
-      payload.error || 'Terjadi kesalahan pada server.',
-      res.status,
-      payload.retryAfterSeconds
-    );
+    if (res.status === 404 || res.status === 405) {
+      throw new ApiError(
+        'Backend API (/api) tidak ditemukan di hosting statis ini (Vercel tidak menjalankan server.ts).',
+        res.status
+      );
+    }
+    const message =
+      extractErrorMessage(payload.error) ||
+      extractErrorMessage(payload.message) ||
+      'Terjadi kesalahan pada server.';
+    throw new ApiError(message, res.status, payload.retryAfterSeconds);
   }
   return payload as T;
 }
