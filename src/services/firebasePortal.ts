@@ -177,12 +177,19 @@ function validateIdentityInput(identity: PortalIdentity) {
   };
 }
 
+export function resolveAdminEmail(usernameOrEmail: string): string {
+  const trimmed = usernameOrEmail.trim().toLowerCase();
+  if (trimmed === 'admin') {
+    return ADMIN_BOOTSTRAP_EMAIL;
+  }
+  return trimmed;
+}
+
 export async function checkIsAdminUser(user: User | null): Promise<boolean> {
-  if (!user) return false;
-  if (user.email === ADMIN_BOOTSTRAP_EMAIL && user.emailVerified) {
+  if (!user || !user.emailVerified) return false;
+  if (user.email === ADMIN_BOOTSTRAP_EMAIL) {
     return true;
   }
-  const path = `admins/${user.uid}`;
   try {
     const snap = await getDoc(doc(db, 'admins', user.uid));
     return snap.exists();

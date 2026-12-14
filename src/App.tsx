@@ -43,27 +43,31 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [dashboardOpen, setDashboardOpen] = useState(false);
 
+  const evaluateUserRole = async (user: User | null) => {
+    setCurrentUser(user);
+    if (!user) {
+      setIsAdmin(false);
+      setAuthReady(true);
+      return;
+    }
+    setCheckingRole(true);
+    try {
+      const adminOk = await checkIsAdminUser(user);
+      setIsAdmin(adminOk);
+      if (adminOk && authModalOpen) {
+        setAuthModalOpen(false);
+        setDashboardOpen(true);
+      }
+    } finally {
+      setCheckingRole(false);
+      setAuthReady(true);
+    }
+  };
+
   // Subscribe to Firebase Auth readiness
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setCurrentUser(user);
-      if (!user) {
-        setIsAdmin(false);
-        setAuthReady(true);
-        return;
-      }
-      setCheckingRole(true);
-      try {
-        const adminOk = await checkIsAdminUser(user);
-        setIsAdmin(adminOk);
-        if (adminOk && authModalOpen) {
-          setAuthModalOpen(false);
-          setDashboardOpen(true);
-        }
-      } finally {
-        setCheckingRole(false);
-        setAuthReady(true);
-      }
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      void evaluateUserRole(user);
     });
     return unsubscribe;
   }, [authModalOpen]);
@@ -329,6 +333,7 @@ export default function App() {
         currentUser={currentUser}
         isAdmin={isAdmin}
         checkingRole={checkingRole}
+        onRefreshAuth={() => evaluateUserRole(auth.currentUser)}
       />
 
       {currentUser && isAdmin && (
